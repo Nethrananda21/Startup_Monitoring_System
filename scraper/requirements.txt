@@ -1,0 +1,6 @@
+scrapling[fetchers]>=0.2.99
+httpx>=0.28.1
+beautifulsoup4>=4.13.4
+python-dateutil>=2.9.0
+pydantic>=2.11.4
+pytest>=8.3.5
