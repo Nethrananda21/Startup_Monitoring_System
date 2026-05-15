@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import time
 import urllib.robotparser
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -21,6 +22,8 @@ Adapter = Callable[[dict[str, Any]], list[Record]]
 
 PUBLIC_DATA_GOV_API_KEY = "579b464db66ec23bdd000001"
 USER_AGENT = "StartupIPRMonitor/1.0 public-data-ingestion"
+STARTUP_INDIA_SEARCH_URL = "https://api.startupindia.gov.in/sih/api/noauth/search/profiles"
+STARTUP_INDIA_SEARCH_REFERER = "https://www.startupindia.gov.in/content/sih/en/search.html?roles=Startup"
 
 
 def run_adapter(source: dict[str, Any]) -> list[Record]:
@@ -68,6 +71,8 @@ def scrape_startup_india_public(source: dict[str, Any]) -> list[Record]:
     links = extract_links(page, source["source_url"])
     records = source_notice_records(source, page, links)
 
+    records.extend(records_from_startup_india_directory(source))
+
     for link in meaningful_links(links, ["scheme", "challenge", "program", "startup", "fund"])[:25]:
         records.append(
             innovation_item(
@@ -95,6 +100,177 @@ def scrape_startup_india_public(source: dict[str, Any]) -> list[Record]:
     return records
 
 
+def records_from_startup_india_directory(source: dict[str, Any]) -> list[Record]:
+    records: list[Record] = []
+    max_pages = max(1, min(int(os.getenv("STARTUP_INDIA_PROFILE_PAGES", "50")), 100))
+    delay = float(os.getenv("STARTUP_INDIA_PROFILE_DELAY_SECONDS", "0.25"))
+
+    for page_number in range(max_pages):
+        data = fetch_startup_india_search_page(page_number)
+        records.extend(startup_india_facet_metrics(source, data, page_number))
+
+        for item in data.get("content", []):
+            if isinstance(item, dict) and item.get("name") and item.get("id"):
+                records.append(startup_from_startup_india_profile(source, item))
+
+        if data.get("last") is True:
+            break
+        if delay:
+            time.sleep(delay)
+
+    if not any(record["record_type"] == "startup" for record in records):
+        raise RuntimeError("Startup India public directory returned no startup profile rows.")
+
+    return records
+
+
+def fetch_startup_india_search_page(page_number: int) -> dict[str, Any]:
+    payload = {
+        "query": "",
+        "focusSector": False,
+        "industries": [],
+        "sectors": [],
+        "states": [],
+        "cities": [],
+        "stages": [],
+        "badges": [],
+        "roles": ["Startup"],
+        "page": page_number,
+        "sort": {"orders": [{"field": "registeredOn", "direction": "DESC"}]},
+        "dpiitRecogniseUser": True,
+        "internationalUser": False,
+    }
+    response = httpx.post(
+        STARTUP_INDIA_SEARCH_URL,
+        json=payload,
+        timeout=30,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Origin": "https://www.startupindia.gov.in",
+            "Referer": STARTUP_INDIA_SEARCH_REFERER,
+        },
+    )
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict):
+        raise RuntimeError("Startup India public directory returned an unexpected response.")
+    return data
+
+
+def startup_from_startup_india_profile(source: dict[str, Any], item: dict[str, Any]) -> Record:
+    external_id = str(item["id"])
+    source_url = f"https://www.startupindia.gov.in/content/sih/en/profile.Startup.{external_id}.html"
+    industries = list_values(item.get("industries"))
+    sectors = list_values(item.get("sectors"))
+    stages = list_values(item.get("stages"))
+    dipp_number = item.get("dippNumber")
+
+    return {
+        "record_type": "startup",
+        "external_id": external_id,
+        "source_url": source_url,
+        "fetched_at": utc_now(),
+        "payload": {"profile": item, "search_url": STARTUP_INDIA_SEARCH_URL},
+        "normalized": {
+            "external_id": external_id,
+            "name": clean_text(str(item["name"])),
+            "dpiit_number": clean_text(str(dipp_number)) if dipp_number else None,
+            "industry": industries[0] if industries else None,
+            "sector": sectors[0] if sectors else None,
+            "stage": stages[0] if stages else None,
+            "state": clean_text(str(item.get("state"))) if item.get("state") else None,
+            "city": clean_text(str(item.get("city"))) if item.get("city") else None,
+            "status": "dpiit_recognized" if item.get("dippCertified") else clean_text(str(item.get("dippRecognitionStatus") or "observed")).lower(),
+            "source_url": source_url,
+            "metadata": {
+                "profile_id": external_id,
+                "role": item.get("role"),
+                "country": item.get("country"),
+                "company_logo": item.get("companyLogo"),
+                "dipp_recognition_status": item.get("dippRecognitionStatus"),
+                "dipp_certified": item.get("dippCertified"),
+                "form_56_applied": item.get("form56Applied"),
+                "form_56_status": item.get("form56Status"),
+                "form_80iac_applied": item.get("form80IacApplied"),
+                "form_80iac_status": item.get("form80IacStatus"),
+                "industries": industries,
+                "sectors": sectors,
+                "stages": stages,
+                "level": item.get("level"),
+                "rating": item.get("rating"),
+                "score": item.get("score"),
+                "published": item.get("published"),
+                "disabled": item.get("disabled"),
+                "department": item.get("department"),
+                "ministry": item.get("ministry"),
+                "badges": item.get("badges"),
+                "badge_details": item.get("badgeDetails"),
+                "registered_on": item.get("registeredOn"),
+                "published_on": item.get("publishedOn"),
+            },
+        },
+    }
+
+
+def startup_india_facet_metrics(source: dict[str, Any], data: dict[str, Any], page_number: int) -> list[Record]:
+    if page_number != 0:
+        return []
+
+    records = [
+        startup_metric(
+            source,
+            metric_key="startup_india_directory_total",
+            metric_label="Startup India recognized startup profiles",
+            metric_value=float(data.get("totalElements") or 0),
+            unit="profiles",
+            source_url=STARTUP_INDIA_SEARCH_REFERER,
+            metadata={"extraction": "startup_india_noauth_search", "page_size": data.get("size")},
+        )
+    ]
+
+    facet_names = {
+        "industries": ("startup_india_industry_profiles", "Startup India profiles by industry", "industry"),
+        "sectors": ("startup_india_sector_profiles", "Startup India profiles by sector", "sector"),
+        "state": ("startup_india_state_profiles", "Startup India profiles by state", "state"),
+        "stages": ("startup_india_stage_profiles", "Startup India profiles by stage", "stage"),
+    }
+
+    for facet_page in data.get("facetResultPages", []):
+        if not isinstance(facet_page, dict):
+            continue
+        for item in facet_page.get("content", [])[:20]:
+            if not isinstance(item, dict):
+                continue
+            field = item.get("field") if isinstance(item.get("field"), dict) else {}
+            name = field.get("name")
+            if name not in facet_names:
+                continue
+            metric_key, metric_label, dimension = facet_names[name]
+            value = field.get("value") or item.get("value")
+            value_count = number_from_value(item.get("valueCount"))
+            if not value or value_count is None:
+                continue
+            records.append(
+                startup_metric(
+                    source,
+                    metric_key=metric_key,
+                    metric_label=metric_label,
+                    metric_value=value_count,
+                    unit="profiles",
+                    source_url=STARTUP_INDIA_SEARCH_REFERER,
+                    metadata={"dimension": dimension, "value": value},
+                    state=value if dimension == "state" else None,
+                    sector=value if dimension == "sector" else None,
+                    industry=value if dimension == "industry" else None,
+                    period=value if dimension == "stage" else None,
+                )
+            )
+
+    return records
+
+
 def scrape_ipindia_public_search(source: dict[str, Any]) -> list[Record]:
     page = fetch_page(source["source_url"])
     links = extract_links(page, source["source_url"])
@@ -110,6 +286,8 @@ def scrape_ipindia_public_search(source: dict[str, Any]) -> list[Record]:
             metadata={"links_seen": len(links), "requires_review": source.get("requires_review", False)},
         )
     )
+    records.extend(ipr_records_from_public_links(source, links, "ipindia_public_search_link", limit=20))
+
     return records
 
 
@@ -118,6 +296,7 @@ def scrape_ipindia_dashboard(source: dict[str, Any]) -> list[Record]:
     text = soup_text(page)
     links = extract_links(page, source["source_url"])
     records = source_notice_records(source, page, links)
+    records.extend(ipr_records_from_public_links(source, links, "ipindia_dashboard_link", limit=30))
 
     for label in ["patent", "trademark", "design", "copyright"]:
         value = first_number_near(text, [label])
@@ -147,6 +326,67 @@ def scrape_ipindia_dashboard(source: dict[str, Any]) -> list[Record]:
         )
 
     return records
+
+
+def ipr_records_from_public_links(
+    source: dict[str, Any],
+    links: list[dict[str, str]],
+    extraction: str,
+    limit: int,
+) -> list[Record]:
+    records: list[Record] = []
+    seen_urls: set[str] = set()
+
+    for link in meaningful_links(
+        links,
+        ["patent", "trade mark", "trade marks", "trademark", "design", "copyright", "geographical indication"],
+    ):
+        source_url = link["href"]
+        if source_url in seen_urls:
+            continue
+
+        ipr_type = infer_ipr_type(f"{link['text']} {source_url}")
+        if ipr_type is None:
+            continue
+
+        seen_urls.add(source_url)
+        title = clean_text(link["text"]) or f"{ipr_type.replace('_', ' ').title()} public resource"
+        records.append(
+            ipr_record(
+                source,
+                ipr_type=ipr_type,
+                title=title,
+                applicant="Controller General of Patents, Designs and Trade Marks",
+                status="public_resource",
+                source_url=source_url,
+                metadata={
+                    "extraction": extraction,
+                    "link_text": link["text"],
+                    "parent_source_url": source["source_url"],
+                    "record_scope": "public_ip_resource_link",
+                },
+            )
+        )
+
+        if len(records) >= limit:
+            break
+
+    return records
+
+
+def infer_ipr_type(value: str) -> str | None:
+    lowered = value.lower()
+    if "geographical indication" in lowered:
+        return "geographical_indication"
+    if "trade mark" in lowered or "trademark" in lowered:
+        return "trademark"
+    if "copyright" in lowered:
+        return "copyright"
+    if "design" in lowered:
+        return "design"
+    if "patent" in lowered:
+        return "patent"
+    return None
 
 
 def scrape_india_innovation_portal(source: dict[str, Any]) -> list[Record]:
@@ -365,8 +605,21 @@ def startup_metric(
     unit: str,
     source_url: str,
     metadata: dict[str, Any] | None = None,
+    period: str | None = None,
+    state: str | None = None,
+    sector: str | None = None,
+    industry: str | None = None,
 ) -> Record:
-    external_id = stable_id(source["key"], metric_key, source_url, json.dumps(metadata or {}, sort_keys=True))
+    external_id = stable_id(
+        source["key"],
+        metric_key,
+        source_url,
+        period,
+        state,
+        sector,
+        industry,
+        json.dumps(metadata or {}, sort_keys=True),
+    )
     return {
         "record_type": "startup_metric",
         "external_id": external_id,
@@ -379,6 +632,10 @@ def startup_metric(
             "metric_label": metric_label,
             "metric_value": metric_value,
             "unit": unit,
+            "period": period,
+            "state": state,
+            "sector": sector,
+            "industry": industry,
             "source_url": source_url,
             "observed_at": utc_now(),
             "metadata": metadata or {},
@@ -408,6 +665,7 @@ def ipr_record(
             "title": title,
             "applicant": applicant,
             "status": status,
+            "jurisdiction": "IN",
             "source_url": source_url,
             "metadata": metadata or {},
         },
@@ -510,6 +768,15 @@ def value_for(row: dict[str, Any], keys: list[str]) -> Any:
         if value not in (None, ""):
             return clean_text(str(value)) if isinstance(value, str) else value
     return None
+
+
+def list_values(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [clean_text(str(item)) for item in value if clean_text(str(item))]
+    text = clean_text(str(value))
+    return [text] if text else []
 
 
 def clean_text(value: str | None) -> str:

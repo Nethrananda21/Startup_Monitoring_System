@@ -42,6 +42,16 @@ class DashboardController extends Controller
             ],
             'latestRuns' => IngestionRun::query()->with('dataSource')->latest()->limit(6)->get(),
             'sources' => DataSource::query()->orderBy('name')->get(),
+            'startupSources' => DataSource::query()
+                ->where('category', 'startup')
+                ->orderBy('name')
+                ->get()
+                ->map(function (DataSource $source): DataSource {
+                    $source->startup_count = Startup::query()->where('data_source_id', $source->id)->count();
+
+                    return $source;
+                }),
+            'latestStartups' => Startup::query()->with('dataSource')->latest('last_seen_at')->limit(8)->get(),
             'topMetrics' => StartupMetric::query()->latest('observed_at')->limit(6)->get(),
             'stateLabels' => $stateCounts->keys()->values(),
             'stateValues' => $stateCounts->values(),

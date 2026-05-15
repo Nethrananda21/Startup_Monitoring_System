@@ -44,7 +44,7 @@ class DatabaseSeeder extends Seeder
                 'adapter' => 'startup_india_public',
                 'metadata' => [
                     'public_source' => true,
-                    'notes' => 'Portal pages for schemes, programs, challenges, and public startup ecosystem signals.',
+                    'notes' => 'Portal pages plus the public no-auth Startup India directory search used for actual DPIIT startup profile rows.',
                 ],
             ],
             [

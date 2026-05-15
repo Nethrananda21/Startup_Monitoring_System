@@ -14,11 +14,49 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class DocumentController extends Controller
 {
-    public function index(): View
+    public function index(Request $request): View
     {
+        $query = StartupDocument::query()->with(['startup', 'uploader'])->latest();
+
+        if ($startupId = $request->integer('startup_id')) {
+            $query->where('startup_id', $startupId);
+        }
+
+        if ($type = $request->string('document_type')->trim()->value()) {
+            $query->where('document_type', $type);
+        }
+
+        if ($status = $request->string('status')->trim()->value()) {
+            $query->where('status', $status);
+        }
+
+        if ($search = $request->string('search')->trim()->value()) {
+            $query->where(function ($builder) use ($search): void {
+                $builder->where('original_name', 'like', "%{$search}%")
+                    ->orWhere('checksum', 'like', "%{$search}%")
+                    ->orWhereHas('startup', fn ($startup) => $startup->where('name', 'like', "%{$search}%"));
+            });
+        }
+
+        $filtered = clone $query;
+
         return view('documents.index', [
-            'documents' => StartupDocument::query()->with(['startup', 'uploader'])->latest()->paginate(20),
+            'documents' => $query->paginate(20)->withQueryString(),
             'startups' => Startup::query()->orderBy('name')->limit(200)->get(['id', 'name']),
+            'types' => StartupDocument::query()->whereNotNull('document_type')->distinct()->orderBy('document_type')->pluck('document_type'),
+            'statuses' => StartupDocument::query()->whereNotNull('status')->distinct()->orderBy('status')->pluck('status'),
+            'filters' => [
+                'search' => $request->string('search')->value(),
+                'startup_id' => $request->integer('startup_id') ?: null,
+                'document_type' => $request->string('document_type')->value(),
+                'status' => $request->string('status')->value(),
+            ],
+            'stats' => [
+                'total' => (clone $filtered)->reorder()->count(),
+                'active' => (clone $filtered)->reorder()->where('status', 'active')->count(),
+                'linked' => (clone $filtered)->reorder()->whereNotNull('startup_id')->count(),
+                'size_mb' => round((float) (clone $filtered)->reorder()->sum('size_bytes') / 1024 / 1024, 2),
+            ],
         ]);
     }
 
@@ -74,6 +112,39 @@ class DocumentController extends Controller
         ]);
 
         return redirect()->route('documents.index')->with('status', 'Document uploaded securely.');
+    }
+
+    public function show(StartupDocument $document): View
+    {
+        $document->load(['startup.dataSource', 'uploader']);
+
+        $auditEvents = AuditEvent::query()
+            ->where('auditable_type', StartupDocument::class)
+            ->where('auditable_id', $document->id)
+            ->latest('created_at')
+            ->limit(20)
+            ->get();
+
+        return view('documents.show', [
+            'document' => $document,
+            'auditEvents' => $auditEvents,
+            'exists' => Storage::disk($document->storage_disk)->exists($document->storage_path),
+            'facts' => collect([
+                'Original file' => $document->original_name,
+                'Document type' => $document->document_type,
+                'Status' => $document->status,
+                'Version' => 'v'.$document->version,
+                'MIME type' => $document->mime_type,
+                'Size' => number_format((float) $document->size_bytes / 1024, 1).' KB',
+                'Checksum' => $document->checksum,
+                'Storage disk' => $document->storage_disk,
+                'Storage path' => $document->storage_path,
+                'Uploaded by' => $document->uploader?->name,
+                'Uploaded at' => $document->created_at?->toDayDateTimeString(),
+                'Linked startup' => $document->startup?->name,
+            ])->filter(fn ($value) => filled($value)),
+            'metadataRows' => collect($document->metadata ?? [])->sortKeys(),
+        ]);
     }
 
     public function download(Request $request, StartupDocument $document): StreamedResponse

@@ -10,7 +10,7 @@
             ['label' => 'IPR Records', 'value' => number_format($kpis['iprRecords']), 'icon' => 'badge-check'],
             ['label' => 'Innovation Items', 'value' => number_format($kpis['innovationItems']), 'icon' => 'lightbulb'],
             ['label' => 'Open Milestones', 'value' => number_format($kpis['openMilestones']), 'icon' => 'list-checks'],
-            ['label' => 'Approved Grants', 'value' => '₹'.number_format((float) $kpis['grantsAllocated'], 0), 'icon' => 'indian-rupee'],
+            ['label' => 'Approved Grants', 'value' => 'Rs '.number_format((float) $kpis['grantsAllocated'], 0), 'icon' => 'indian-rupee'],
         ] as $kpi)
             <div class="rounded-lg border border-slate-200 bg-white p-4">
                 <div class="flex items-center justify-between">
@@ -45,6 +45,55 @@
         </div>
 
         <livewire:source-health />
+    </section>
+
+    <section class="grid gap-6 xl:grid-cols-2">
+        <div class="rounded-lg border border-slate-200 bg-white">
+            <div class="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+                <h2 class="font-semibold">Latest Recognized Startups</h2>
+                <a href="{{ route('startups.index') }}" class="inline-flex items-center gap-1 text-sm font-medium text-slate-700 hover:text-slate-950">
+                    Open
+                    <i data-lucide="arrow-right" class="h-4 w-4"></i>
+                </a>
+            </div>
+            <div class="divide-y divide-slate-200">
+                @forelse ($latestStartups as $startup)
+                    <a href="{{ route('startups.show', $startup) }}" class="block px-4 py-3 hover:bg-slate-50">
+                        <div class="flex items-start justify-between gap-3">
+                            <div>
+                                <div class="font-medium">{{ $startup->name }}</div>
+                                <div class="mt-1 text-xs text-slate-500">{{ collect([$startup->dpiit_number, $startup->city, $startup->state, $startup->sector])->filter()->implode(' / ') }}</div>
+                            </div>
+                            <span class="rounded-full bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700">{{ str_replace('_', ' ', $startup->status) }}</span>
+                        </div>
+                    </a>
+                @empty
+                    <div class="px-4 py-6 text-sm text-slate-500">No recognized startup profiles have been ingested.</div>
+                @endforelse
+            </div>
+        </div>
+
+        <div class="rounded-lg border border-slate-200 bg-white">
+            <div class="border-b border-slate-200 px-4 py-3">
+                <h2 class="font-semibold">Startup Source Coverage</h2>
+            </div>
+            <div class="divide-y divide-slate-200">
+                @foreach ($startupSources as $source)
+                    <div class="px-4 py-3">
+                        <div class="flex items-center justify-between gap-3">
+                            <div>
+                                <div class="font-medium">{{ $source->name }}</div>
+                                <div class="text-xs text-slate-500">{{ optional($source->last_successful_fetch_at)->diffForHumans() ?? 'not fetched' }}</div>
+                            </div>
+                            <div class="text-right">
+                                <div class="text-lg font-bold">{{ number_format($source->startup_count) }}</div>
+                                <div class="text-xs uppercase tracking-wide text-slate-500">{{ $source->status }}</div>
+                            </div>
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </div>
     </section>
 
     <section class="grid gap-6 xl:grid-cols-2">
@@ -89,7 +138,7 @@
                             <div class="font-medium">{{ $metric->metric_label }}</div>
                             <div class="text-lg font-bold">{{ number_format((float) $metric->metric_value) }} {{ $metric->unit }}</div>
                         </div>
-                        <div class="text-xs text-slate-500">{{ collect([$metric->state, $metric->sector, $metric->period])->filter()->implode(' · ') }}</div>
+                        <div class="text-xs text-slate-500">{{ collect([$metric->state, $metric->sector, $metric->industry, $metric->period])->filter()->implode(' / ') }}</div>
                     </div>
                 @empty
                     <div class="px-4 py-6 text-sm text-slate-500">No metrics have been ingested.</div>
